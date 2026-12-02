@@ -21,7 +21,7 @@ ADVANCED = {
     'keyframe_interval':   (1,     'scrcpy 關鍵幀間隔（秒）；0 = 交給編碼器決定'),
     'feat_skip_s':         (6,     '遊戲內餘額凍結超過這麼多秒 → 視為特色／大獎動畫，開始掃點跳過'),
     'feat_tap_s':          (0.1,   '特色／pick bonus 期間每次點擊的間隔（秒）'),
-    'stuck_bal_s':         (150,   '遊戲內畫面在動但餘額這麼多秒沒變 → 視為卡住（BACK，再不行重啟 app）'),
+    'stuck_bal_s':         (420,   '遊戲內畫面在動但餘額這麼多秒沒變 → 視為卡住（BACK，再不行重啟 app；調高至 420s 避免 4/5 合 1 長特色被誤判卡死）'),
     'live_stats':          (True,  '錄製時即時讀餘額算 LIVE 統計'),
     'capture_paytable':    (True,  '每款遊戲第一次錄時截賠付表'),
     'turbo':               (True,  '進遊戲後把速度鍵切到最快（profile 有 turbo 設定才有作用）'),
