@@ -292,7 +292,7 @@ def find_features(spins, bet, excl=(), gap=None, series=None, strict=()):
         feats.append({'spin': k + 1, 't0': s['t'], 't1': t1, 'seconds': round(g), 'win': float(s['win']), 'x': float(s['win'] / bet)})
     return feats
 
-def confirm_features(feats, mp4, app_id, gift_windows=(), say=print):
+def confirm_features(feats, mp4, app_id, gift_windows=(), say=print, slot=None):
     """drop candidates that are really popups: the gap overlaps a gift / X-close tap, or the video is mostly NOT the slot
     during the gap (3 frames checked with the app's in-game template; >= 2 must be in game)"""
     feats = [f for f in feats if not any(a < f['t1'] and b > f['t0'] for a, b in gift_windows)]
@@ -300,6 +300,7 @@ def confirm_features(feats, mp4, app_id, gift_windows=(), say=print):
     try:
         from .app import App
         app = App(app_id)
+        if slot: app.cur_slot = slot            # so in_game() can use tpl/<slot>_ingame_marker.png here too
     except Exception as e: say(f'feature check without frames: {e!r}'); return feats
     cap = cv2.VideoCapture(mp4); out = []
     if not cap.isOpened(): say('feature check: video not readable by OpenCV -> features not frame-checked'); return feats
@@ -434,7 +435,7 @@ def _summarize(base, prof, stats, series, R, mp4, app_id, t_start, say=print):
     feats = find_features(spins, bet, off_spans(stats) + list(gift_windows), series=series,
                           strict=[(t - 1, t + 1) for t, _, _ in jumps])
     if mp4:                                                  # frame-confirm + clip only when the video is on hand
-        feats = confirm_features(feats, mp4, app_id, (), say)
+        feats = confirm_features(feats, mp4, app_id, (), say, slot=stats.get('slot'))
         try: cut_features(mp4, feats, say)
         except Exception as e: say(f'feature clips failed: {e!r}')
     # split the win-size distribution: a feature folds its whole payout onto the spin that triggered it, so those spins

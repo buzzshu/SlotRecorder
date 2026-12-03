@@ -3,6 +3,13 @@
 版號規則：`主版.次版.修正`。新功能 → 次版 +1；只修 bug → 修正 +1。
 版號寫在 `core/version.py`，GUI 標題列、log、打包檔名都會顯示。
 
+## 1.25.2 — 2026-12-03
+- **修正：TOTAL BET 樣式跟共用範本不同的遊戲進得去卻認不出「遊戲中」，無限重開 app** —— 實例：Lightning Link *Bank Buster Louie's Gold*（金黃字＋亮藍條紋，共用範本是深藍底白字），`find_lit(im, 'ingame_totalbet')` 只有 0.47 < 0.8，`enter_slot()` 等滿 300 秒就重開，循環不止。`in_game()` 改成四層：① 該款專屬範本 `tpl/<slot>_ingame_marker.png` → ② app 共用範本 → ③ 橫向範本 → ④ 不在大廳、又都沒比中時，押注計量表 OCR 讀到 ≥ profile `min_bet_floor` 的注額就算在遊戲中（LL 設 5000，實際最低注 10000）。共用範本比得中的遊戲行為不變。
+- **修正：進不了遊戲時無人值守空轉數天** —— 錄製中一局都沒錄到、且已重開 ≥ 4 次，就以 `cannot enter game` 停止並提示補該款範本。
+- **新增：診斷訊息** —— `enter_slot()` 逾時會印出最佳比對分數，例如 `best in-game marker 0.47 < 0.8`；≥ 0.5 時加提示「抓 `tpl/<slot>_ingame_marker.png`」。
+- **新增：ERROR / reload 視窗處理** —— profile 可設 `error_dialogs: [{marker, ok | ok_xy}]`，偵測到就點 OK，不再去點視窗中間的裝飾紅叉（X 範本誤判 0.95，連點無效）。未設定時完全不影響現有行為；LL 的範本尚未補。
+- `analyze.confirm_features()` 用影片畫面確認特色時，也會用該款專屬範本（slot 取自 `_stats.json`）。
+
 ## 1.25.1 — 2026-12-02
 - **修正：長特色（如 4/5 合 1 Hold & Spin）被誤判卡死並中途重啟** —— `core/config.py` 預設 `stuck_bal_s` 從 `150` 秒調高至 `420` 秒。實測 *Bao Zhu Zhao Fu — Golden 5* 80 支錄影時，高倍 4 合 1 / 超長免費局常超過 150 秒而觸發重啟截斷特色、造成 RTP 低估；調高至 420 秒可完整錄完長特色且仍能在真卡死時恢復。所有未在 `config.json` 手動覆寫 `stuck_bal_s` 的電腦更新後自動生效。
 

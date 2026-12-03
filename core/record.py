@@ -345,6 +345,9 @@ def record(app_id, slot_id, minutes, name=None, interval=None):
                             app.restart(); st['restarts'] += 1; back_streak = 0; centre_taps = 0; reset_rep()
                             if app.enter_slot(slot_id): st['bet'] = app.min_bet() or st['bet']
                             off_since = same_since = None; bal_stuck_since = None; bal_ref['val'], bal_ref['t'] = None, 0.0; close_span()
+                            if recorded() == 0 and st['restarts'] >= 4:   # never got into the game -> don't restart for days; stop with a clear reason
+                                log('STOP: cannot get into the game after 4 restarts -- in-game marker likely does not match this slot; capture tpl/%s_ingame_marker.png' % slot_id)
+                                st['stopped'] = 'cannot enter game'; break
                         elif frozen >= 45 or (dur > 240 and int(dur) % 60 < 5) or (centre_taps >= 10 and dur >= 120):
                             esc(f'BACK (frozen {int(frozen)}s, off {int(dur)}s, centre taps {centre_taps})', im)
                             d.back(); st['backs'] += 1; back_streak += 1; same_since = None; centre_taps = 0
@@ -354,6 +357,8 @@ def record(app_id, slot_id, minutes, name=None, interval=None):
                                 st['bet'] = app.min_bet() or st['bet']; off_since = None; bal_stuck_since = None; reset_rep(); bal_ref['val'], bal_ref['t'] = None, 0.0; close_span()
                             else: esc('re-enter failed', im)
                         else:
+                            ed = app.handle_error_dialog(im)             # ERROR/reload dialog: tap its OK, not the decorative red X
+                            if ed: log('popup', ed); continue
                             if rep['ocr'][1] >= 3: rep['skip'].add(rep['ocr'][0])   # tapped 3x, no effect -> skip until back in game
                             s, x = app.find_x(im)
                             if not x: s, x = app.find_x(im, full=True)

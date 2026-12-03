@@ -86,9 +86,44 @@ class App:
 
     # ---------- state checks ----------
     def in_game(self, im):
+        sid = getattr(self, 'cur_slot', None)
+        if sid and self.t.has(f'{sid}_ingame_marker') and self.t.find_lit(im, f'{sid}_ingame_marker', 0.8)[1] is not None:
+            return True                                                      # this game's own template (tpl/<slot>_ingame_marker.png)
         if self.t.find_lit(im, self.p['ingame_marker'], 0.8)[1] is not None: return True
         lm = (self.p.get('landscape') or {}).get('ingame_marker')            # landscape slots may draw it differently
-        return bool(lm) and im.shape[1] > im.shape[0] and self.t.find_lit(im, lm, 0.8)[1] is not None
+        if lm and im.shape[1] > im.shape[0] and self.t.find_lit(im, lm, 0.8)[1] is not None: return True
+        if self.is_lobby(im): return False                                   # clearly the lobby -> not in a slot
+        return self._bet_meter_ok(im)          # fallback: no marker matched, but the bet meter reads a real bet (a slot whose TOTAL BET frame differs from the template)
+
+    def _ingame_score(self, im):
+        """best in-game-marker match score, ignoring the 0.8 gate -- for enter_slot diagnostics / selftest."""
+        sid = getattr(self, 'cur_slot', None)
+        sc = self.t.find(im, self.p['ingame_marker'])[0]
+        if sid and self.t.has(f'{sid}_ingame_marker'): sc = max(sc, self.t.find(im, f'{sid}_ingame_marker')[0])
+        lm = (self.p.get('landscape') or {}).get('ingame_marker')
+        if lm and self.t.has(lm): sc = max(sc, self.t.find(im, lm)[0])
+        return sc
+
+    def _bet_meter_ok(self, im):
+        """True when the bet-meter box OCRs a plausible bet (positive, >= min_bet_floor). Only reached when no in-game
+        marker matched and we are not in the lobby, so the bet reading is a safe secondary 'in game' signal."""
+        try: v = self.read_meter(im, 'bet')
+        except Exception: return False
+        return isinstance(v, (int, float)) and v >= self.p.get('min_bet_floor', 100)
+
+    def handle_error_dialog(self, im):
+        """ERROR / reload / 'not logged in' dialogs: the red X icon in the middle matches an X template but does nothing;
+        the real control is an OK button. Driven by profile 'error_dialogs': list of {marker, ok_xy:[x,y]} or {marker, ok:tpl}.
+        Returns a label if it acted on one, else None."""
+        for spec in (self.p.get('error_dialogs') or []):
+            mk = spec.get('marker')
+            if not mk or self.t.find(im, mk, spec.get('thr', 0.8))[1] is None: continue
+            if spec.get('ok'):
+                s, c = self.t.find(im, spec['ok'], spec.get('ok_thr', 0.8))
+                if c: d.tap(*c); return f'error_ok:{mk}'
+            if spec.get('ok_xy'):
+                d.tap(*spec['ok_xy']); return f'error_ok:{mk}'
+        return None
     def is_lobby(self, im): return self.t.find_lit(im, self.p['lobby_marker'])[1] is not None
     def low_coins(self, im): return self.p.get('low_coins') and self.t.find(im, self.p['low_coins'], 0.85)[1] is not None
     def find_x(self, im, full=False):
@@ -317,6 +352,7 @@ class App:
             time.sleep(s.get('wait', 2))
 
     def enter_slot(self, slot_id, timeout=300):
+        self.cur_slot = slot_id                              # so in_game() can prefer tpl/<slot>_ingame_marker.png
         via = (self.p.get('enter_via') or {}).get(slot_id)
         if via:                                 # slot reached by a fixed sequence (e.g. a tutorial/event-only game), not a grid tile
             if not self.to_lobby(): log('enter_via: lobby not reached'); return False
@@ -325,13 +361,16 @@ class App:
             c = self.find_slot(slot_id)
             if not c: log('slot not found'); return False
             d.tap(*c)
-        t0 = time.time(); lobby_since = None; spin_taps = 0
+        t0 = time.time(); lobby_since = None; spin_taps = 0; best_ig = 0.0
         while time.time() - t0 < timeout:
             check_stop()
             time.sleep(3); self.guard_focus(); im = d.grab()
+            best_ig = max(best_ig, self._ingame_score(im))
             if self.in_game(im):
                 if not self.verify_slot(slot_id, im): log('WRONG SLOT'); return False
                 log('in game'); return True
+            err = self.handle_error_dialog(im)
+            if err: log('entering:', err); continue
             if self.spin_visible(im) and spin_taps < 5:
                 d.tap(*self.lay(im)['spin_xy']); spin_taps += 1; log('tap lit SPIN (tutorial)'); continue
             if self.p.get('play_btn'):
@@ -353,6 +392,8 @@ class App:
                         c = self.find_slot(slot_id)
                         if c: d.tap(*c); log('re-tap slot tile')
             else: lobby_since = None
+        hint = ' -- looks like the in-game marker does not match this game; capture tpl/%s_ingame_marker.png' % slot_id if best_ig >= 0.5 else ''
+        log(f'enter_slot timeout after {timeout}s: best in-game marker {best_ig:.2f} < 0.8{hint}')
         return False
 
     # ---------- meters (balance / bet read by OCR; boxes in profile "meters") ----------

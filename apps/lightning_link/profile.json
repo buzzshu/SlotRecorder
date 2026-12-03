@@ -9,6 +9,7 @@
   ],
   "lobby_marker": "lobby_home",
   "ingame_marker": "ingame_totalbet",
+  "min_bet_floor": 5000,
   "spin_btn": "spin_btn",
   "spin_xy": [
     355,
