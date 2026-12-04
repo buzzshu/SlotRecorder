@@ -155,6 +155,7 @@ class Gui(tk.Tk):
         t = tk.Menu(m, tearoff=0); m.add_cascade(label='工具', menu=t)
         t.add_command(label='↻ 接續上次中斷的錄影', command=self._resume)
         t.add_command(label='檢查更新', command=self._update)
+        t.add_command(label='App 版本／內網安裝檔…', command=self._app_versions)
         t.add_separator()
         t.add_command(label='打包帶走（做給同事的安裝包）', command=self._pack)
         t.add_separator()
@@ -294,6 +295,77 @@ class Gui(tk.Tk):
                     'no_git': ('更新需裝 git', '#888')}.get(st, ('', '#888'))
         try: self.upd_lbl.config(text=txt, foreground=col)
         except Exception: pass
+
+    # ---------------- game app versions: emulator / apk_cache / intranet hub (core/hub.py, core/appupdate.py) ----------------
+    def _update_required_msg(self):
+        """a job stopped with rc 3: tell the user why and what to do (from logs/update_required_<pkg>.json), once per flag"""
+        from core import appupdate
+        shown = getattr(self, '_upd_shown', set())
+        for f in sorted(os.listdir(LOG_DIR)):
+            if not (f.startswith('update_required_') and f.endswith('.json')): continue
+            j = appupdate.flag(f[len('update_required_'):-5]) or {}
+            key = (f, j.get('time'))
+            if key in shown: continue
+            shown.add(key)
+            messagebox.showwarning('App 需要更新', f'{j.get("name", "")} 要求更新，但自動更新找不到新版，這款已暫停（不會一直重試）。\n\n'
+                                   + '試過：\n' + '\n'.join('・' + t for t in j.get('tried', [])) + '\n\n' + j.get('advice', ''), parent=self)
+        self._upd_shown = shown
+
+    def _app_versions(self):
+        """dialog: each app's version on the selected emulator / in apk_cache / on the intranet hub, + pull / push buttons"""
+        from core import hub, appupdate
+        win = tk.Toplevel(self); win.title('App 版本／內網安裝檔'); win.transient(self)
+        ttk.Label(win, text=f'模擬器 {self.emu_name(self.emu())} ｜ 內網安裝檔站：{hub.url() or "（未設定）"}'
+                  + ('　｜　這台會上傳新版（有上傳密碼）' if hub.token() else ''), foreground='#555').pack(anchor='w', padx=10, pady=(10, 4))
+        cols = ('app', 'inst', 'cache', 'hub', 'note')
+        tv = ttk.Treeview(win, columns=cols, show='headings', height=6)
+        for c, t, w in zip(cols, ('App', '模擬器已安裝', '快取（打包用）', '內網最新', '狀態'), (170, 110, 110, 110, 260)):
+            tv.heading(c, text=t); tv.column(c, width=w, anchor='w')
+        tv.pack(fill='both', expand=True, padx=10)
+        msg = ttk.Label(win, text='讀取中…', foreground='#888'); msg.pack(anchor='w', padx=10, pady=4)
+        bar = ttk.Frame(win); bar.pack(fill='x', padx=10, pady=(0, 10))
+        idx = self.emu()
+
+        def fill():
+            def work():
+                rows = []
+                try:
+                    from core.config import serial_for
+                    ser = serial_for(idx); m = hub.manifest(say=lambda *a: None)   # serial only: never d.use() inside the GUI process
+                    for app_id, name in list_apps():
+                        a = App(app_id); pkg = a.p['package']
+                        inst = d.app_version(pkg, serial=ser)                         # None when that emulator is off
+                        cv, hv, fl = d.cached_version(pkg), hub.remote_version(pkg, m) if m is not None else None, appupdate.flag(pkg)
+                        note = '⚠ 需要更新，已暫停' if fl else ('內網有新版 → 按「從內網拉」' if hv and hv > (cv or 0) else
+                                                         ('快取比模擬器新（下次錄影自動升級）' if cv and inst and cv > inst else ''))
+                        rows.append((name, inst or '-', cv or '-', hv or ('連不上' if m is None and hub.url() else '-'), note))
+                except Exception as e: rows.append(('錯誤', repr(e), '', '', ''))
+                self.after(0, lambda: (tv.delete(*tv.get_children()), [tv.insert('', 'end', values=r) for r in rows], msg.config(text='')))
+            self._bg(work)
+
+        def run(fn, label):
+            msg.config(text=f'{label}中…（安裝檔約 200–300 MB，請稍候）')
+            def work():
+                out = []
+                try:
+                    for p in hub.cached_pkgs() + [p for p in (hub.manifest(say=lambda *a: None) or {}) if p not in hub.cached_pkgs()]:
+                        r = fn(p, lambda *a: out.append(' '.join(map(str, a))))
+                        if r: out.append(f'✓ {p}')
+                except Exception as e: out.append(repr(e))
+                self.after(0, lambda: (msg.config(text=(out[-1] if out else f'{label}：沒有需要更新的')), [self.log(x) for x in out], fill()))
+            self._bg(work)
+
+        ttk.Button(bar, text='↻ 重新檢查', command=fill).pack(side='left')
+        ttk.Button(bar, text='⬇ 從內網拉最新安裝檔', command=lambda: run(hub.pull, '從內網下載')).pack(side='left', padx=6)
+        ttk.Button(bar, text='⬆ 上傳到內網', command=lambda: run(hub.push, '上傳'),
+                   state='normal' if hub.token() else 'disabled').pack(side='left')
+        def unpause():
+            for app_id, _ in list_apps(): appupdate.clear_flag(App(app_id).p['package'])
+            fill()
+        ttk.Button(bar, text='解除「需要更新」暫停', command=unpause).pack(side='right')
+        ttk.Label(win, text='快取比模擬器新的 app，下次開錄時會自動升級（保留帳號）。內網有新版時錄影開始前也會自動下載，不必手動按。',
+                  foreground='#888', wraplength=760).pack(anchor='w', padx=10, pady=(0, 10))
+        fill()
 
     def _update(self):
         from core import update
@@ -1151,6 +1223,9 @@ class Gui(tk.Tk):
                         sp, rtp, lo, hi, fe, tot, half = m.groups()
                         j['live'] = f'{int(sp):,} 局 RTP {float(rtp):.0%}' + (f' ±{float(half) * 100:.0f}' if half != '-' else '') + \
                                     (f'（全部 {int(tot):,}）' if int(tot) != int(sp) else '') + (f' 特色 {fe}' if fe != '0' else '')
+                    elif 'UPDATE FLOW' in v: j['note'] = '偵測到 app 要求更新 → 自動找新版中'
+                    elif 'UPDATE OK' in v: j['note'] = 'app 已自動更新 ' + time.strftime('%H:%M')
+                    elif 'UPDATE FAILED' in v: j['note'] = '⚠ app 需要更新，找不到新版 → 這款已暫停'
                     elif 'WARNING low memory' in v: j['note'] = '⚠ 記憶體不足'
                     elif 'DISK almost full' in v: j['note'] = '⚠ 硬碟快滿，已停止'
                 elif kind == 'ended':
@@ -1160,6 +1235,11 @@ class Gui(tk.Tk):
                     sf = d.stop_file(idx)
                     if os.path.exists(sf): os.remove(sf)
                     self.log(f'=== 模擬器 {self.emu_name(idx)} 工作結束 ===')
+                    if rc == d.RC_UPDATE:                         # app needs an update none of the sources had -> no more cycles
+                        j['state'] = '⚠ 暫停：app 需要更新（自動更新失敗）'
+                        g = self.groups.get(j.get('group') or '')
+                        if g: g.setdefault('stopped', set()).add(idx)
+                        self.after(0, self._update_required_msg)
                     self._advance_cycle(j.get('group'), idx)
         except queue.Empty: pass
         if dirty: self._refresh_jobs()

@@ -21,6 +21,15 @@ def stop_file(idx=None):
 class StopRequested(Exception):
     """raised inside long navigation loops when the user pressed STOP"""
 
+class UpdateRequired(StopRequested):
+    """the app demands a newer version: a forced-update screen ('UPDATE TO PLAY') or it bounced to its own Play page.
+    A subclass of StopRequested on purpose: every loop that lets STOP through (instead of swallowing errors) lets this
+    through too, so nothing keeps tapping OK / BACK / restarting the app for 15 minutes. record.py exits with rc 3."""
+    def __init__(self, why):
+        super().__init__(why); self.why = why
+
+RC_UPDATE = 3                            # exit code of record / batch: the app needs an update that could not be done
+
 def stop_requested():
     return os.path.exists(STOP_ALL) or os.path.exists(stop_file())
 
@@ -160,7 +169,7 @@ def ensure_running(timeout=240):
         time.sleep(5)
     log('emulator did not boot / not reachable within', timeout, 's'); diagnose(); return False
 
-APK_CACHE = os.path.join(ROOT, 'apk_cache')
+APK_CACHE = os.environ.get('SLOTREC_APK_CACHE') or os.path.join(ROOT, 'apk_cache')   # env: tests only
 SR_PREFIX = 'SR_'                        # instances created by SlotRecorder; the ONLY ones it may delete
 
 def app_version(pkg, serial=None):
@@ -193,36 +202,45 @@ def cache_apk(pkg, src_serial, say=log, force=False):
     if v is not None:
         try: open(os.path.join(tmp, 'version.txt'), 'w').write(str(v))   # travels inside the atomic move
         except OSError: pass
-    if ok:
-        # never delete the old cache before the new one is in place: rmtree can empty the dir and then fail on a
-        # Windows-locked folder, and a failed os.replace would then lose BOTH copies (happened 2026-12-04, CA$H Rally).
-        old = f'{dst}.old{os.getpid()}'
-        try:
-            if os.path.isdir(dst): os.replace(dst, old)             # fails (old cache intact) if the folder is in use
-            for k in range(5):
-                try: os.replace(tmp, dst); break
-                except OSError:
-                    if k == 4: raise
-                    time.sleep(3)                                     # antivirus may still hold a freshly pulled apk
-            shutil.rmtree(old, ignore_errors=True)
-        except OSError:
-            if os.path.isdir(old) and not os.path.isdir(dst):
-                try: os.replace(old, dst)                            # put the old cache back
-                except OSError: pass
-            elif os.path.isdir(dst) and not os.path.isdir(old):     # the folder itself is locked (file watcher / indexer):
-                try:                                                 # swap the files inside it instead
-                    vt = os.path.join(dst, 'version.txt')
-                    if os.path.exists(vt): os.remove(vt)             # mid-swap the cache must not claim any version
-                    new = set(os.listdir(tmp))
-                    for f in os.listdir(dst):
-                        if f.endswith('.apk') and f not in new: os.remove(os.path.join(dst, f))
-                    for f in sorted(new - {'version.txt'}): os.replace(os.path.join(tmp, f), os.path.join(dst, f))
-                    if 'version.txt' in new: os.replace(os.path.join(tmp, 'version.txt'), vt)   # last = swap complete
-                    say(f'cache_apk {pkg}: folder locked -> swapped files in place')
-                except OSError as e: say(f'cache_apk {pkg}: in-place swap failed {e!r}')
-            ok = apk_cached(pkg) and (cached_version(pkg) or 0) >= (v or 0)   # another job finished first -> use theirs
+    ok = swap_into_cache(pkg, tmp, v, say) if ok else False
     shutil.rmtree(tmp, ignore_errors=True)
     say(f'cache_apk {pkg}: {len(paths)} apk(s)' + (f' v{v}' if v else '') + (' ok' if ok else ' FAILED')); return ok
+
+def cache_apks(pkg):
+    """full paths of the cached apks of <pkg> (sorted), [] if none"""
+    d_ = os.path.join(APK_CACHE, pkg)
+    return sorted(os.path.join(d_, f) for f in os.listdir(d_) if f.endswith('.apk')) if os.path.isdir(d_) else []
+
+def swap_into_cache(pkg, tmp, v, say=log):
+    """move a complete, verified folder <tmp> (apks + version.txt) in as apk_cache/<pkg>. -> True when the cache now
+    holds version >= v. Never deletes the old cache before the new one is in place: rmtree can empty the folder and then
+    fail on a Windows-locked dir, and a failed os.replace would then lose BOTH copies (happened 2026-12-04, CA$H Rally)."""
+    dst = os.path.join(APK_CACHE, pkg); old = f'{dst}.old{os.getpid()}'
+    try:
+        if os.path.isdir(dst): os.replace(dst, old)                 # fails (old cache intact) if the folder is in use
+        for k in range(5):
+            try: os.replace(tmp, dst); break
+            except OSError:
+                if k == 4: raise
+                time.sleep(3)                                         # antivirus may still hold a freshly written apk
+        shutil.rmtree(old, ignore_errors=True)
+        return True
+    except OSError:
+        if os.path.isdir(old) and not os.path.isdir(dst):
+            try: os.replace(old, dst)                                # put the old cache back
+            except OSError: pass
+        elif os.path.isdir(dst) and not os.path.isdir(old):         # the folder itself is locked (file watcher / indexer):
+            try:                                                     # swap the files inside it instead
+                vt = os.path.join(dst, 'version.txt')
+                if os.path.exists(vt): os.remove(vt)                 # mid-swap the cache must not claim any version
+                new = set(os.listdir(tmp))
+                for f in os.listdir(dst):
+                    if f.endswith('.apk') and f not in new: os.remove(os.path.join(dst, f))
+                for f in sorted(new - {'version.txt'}): os.replace(os.path.join(tmp, f), os.path.join(dst, f))
+                if 'version.txt' in new: os.replace(os.path.join(tmp, 'version.txt'), vt)   # last = swap complete
+                say(f'apk_cache {pkg}: folder locked -> swapped files in place')
+            except OSError as e: say(f'apk_cache {pkg}: in-place swap failed {e!r}')
+        return apk_cached(pkg) and (cached_version(pkg) or 0) >= (v or 0)   # another job finished first -> use theirs
 
 def apk_cached(pkg):
     d_ = os.path.join(APK_CACHE, pkg)
@@ -336,8 +354,8 @@ def tap_by_id(id_suffix):
             x1, y1, x2, y2 = map(int, b.groups()); tap((x1 + x2) // 2, (y1 + y2) // 2); return True
     return False
 
-def focus():
-    out = (adb('shell', 'dumpsys', 'window', out=True) or b'').decode(errors='ignore')
+def focus(serial=None):
+    out = (adb('shell', 'dumpsys', 'window', out=True, serial=serial) or b'').decode(errors='ignore')
     m = re.search(r'mCurrentFocus=Window\{\S+ \S+ ([^\s}]+)\}', out)
     return m.group(1) if m else ''
 
@@ -345,6 +363,36 @@ def screen_size():
     out = (adb('shell', 'wm', 'size', out=True) or b'').decode(errors='ignore')
     m = re.search(r'(\d+)x(\d+)', out)
     return (int(m.group(1)), int(m.group(2))) if m else None
+
+PLAY_UPDATE_LABELS = ('更新', 'Update', 'UPDATE')
+PLAY_INSTALL_LABELS = ('安裝', 'Install', 'INSTALL')
+
+def store_update_page(serial=None):
+    """the Play Store page in front offers 更新 / Update (and no 安裝 / Install) -> True.
+    A game that bounces to the store for a forced update lands on its own page, which shows 'Update' because it is
+    installed; an ad lands on some other app's page, which shows 'Install'. (The page's package cannot be read: Play
+    reuses one activity, and logcat hides the URL.)"""
+    labels = {(t or c).strip() for t, c, _ in ui_nodes(serial)}
+    return bool(labels & set(PLAY_UPDATE_LABELS)) and not labels & set(PLAY_INSTALL_LABELS)
+
+def google_account(serial=None):
+    """True when a Google account is signed in on this emulator (needed for Play Store updates)"""
+    out = (adb('shell', 'dumpsys', 'account', out=True, serial=serial) or b'').decode(errors='ignore')
+    return bool(re.search(r'type=com\.google\b', out))
+
+def ui_nodes(serial=None):
+    """uiautomator dump -> [(text, content_desc, (cx, cy))] of every node with a label"""
+    adb('shell', 'rm', '-f', '/sdcard/slotrec_ui.xml', serial=serial)
+    adb('shell', 'uiautomator', 'dump', '/sdcard/slotrec_ui.xml', timeout=30, serial=serial)
+    x = (adb('exec-out', 'cat', '/sdcard/slotrec_ui.xml', out=True, serial=serial) or b'').decode('utf-8', 'ignore')
+    out = []
+    for n in re.findall(r'<node [^>]*>', x):
+        t = re.search(r' text="([^"]*)"', n); c = re.search(r'content-desc="([^"]*)"', n)
+        b = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', n)
+        t, c = (t.group(1) if t else ''), (c.group(1) if c else '')
+        if (t or c) and b:
+            x1, y1, x2, y2 = map(int, b.groups()); out.append((t, c, ((x1 + x2) // 2, (y1 + y2) // 2)))
+    return out
 
 def installed(pkg, serial=None):
     out = (adb('shell', 'pm', 'list', 'packages', pkg, out=True, serial=serial) or b'').decode(errors='ignore')

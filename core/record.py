@@ -1,7 +1,8 @@
 """Record one slot for N minutes: auto-spin + popup/ad recovery + auto account reset when out of coins.
 
 usage:  python -m core.record --app lightning_link --slot bzzf_golden5 --minutes 60 [--name BaoZhuZhaoFu_Golden5]
-exit:   0 = video OK, 2 = incomplete/failed (batch retries it next run)
+exit:   0 = video OK, 2 = incomplete/failed (batch retries it next run),
+        3 = the app demands an update (forced-update screen / its own Play page) -> batch runs core.appupdate
 stop:   create <SlotRecorder>/STOP_<emulator index> (or STOP = all jobs) -> stops gracefully, keeps what was recorded
 
 Every 5 s: "normal" = in-game marker lit and screen not frozen. Otherwise the ladder runs, heavy steps first so
@@ -128,6 +129,8 @@ def record(app_id, slot_id, minutes, name=None, interval=None):
                 if not has(app, slot_id): log('STATUS paytable'); capture(app, slot_id, say=log)
             except StopRequested: raise
             except Exception as e: log('paytable capture failed', repr(e))
+    except d.UpdateRequired as e:
+        log(f'UPDATE REQUIRED before recording started: {e.why}'); return d.RC_UPDATE
     except StopRequested:
         log('STOP requested before recording started'); return 2
 
@@ -374,7 +377,7 @@ def record(app_id, slot_id, minutes, name=None, interval=None):
                                 tapev('btn', tb[0])
                             elif rep['spin'] < 3 and app.spin_visible(im):
                                 d.tap(*app.lay()['spin_xy']); rep['spin'] += 1; log('tap lit SPIN (overlay/tutorial)')
-                            elif (ob := safe_button(im, rep['skip'], app.ocr_ignore(im)))[0] and not (ob[1] == rep['ocr'][0] and rep['ocr'][1] >= 3):
+                            elif not app.check_update_prompt(im) and (ob := safe_button(im, rep['skip'], app.ocr_ignore(im)))[0] and not (ob[1] == rep['ocr'][0] and rep['ocr'][1] >= 3):
                                 rep['ocr'] = (ob[1], rep['ocr'][1] + 1 if ob[1] == rep['ocr'][0] else 1)
                                 d.tap(*ob[0]); st['popups'] += 1; popup_times.append(now); log('OCR tap', ob[1], ob[0]); snap('ocr', im)
                                 tapev('ocr', ob[1])
@@ -433,6 +436,8 @@ def record(app_id, slot_id, minutes, name=None, interval=None):
                 except StopRequested: raise
                 except Exception: pass
             time.sleep(FEAT_TAP_S if in_feature else interval)        # feature / pick: tap ~0.1s apart to finish it fast; base game keeps the normal 0.25s
+    except d.UpdateRequired as e:
+        log(f'UPDATE REQUIRED during recording: {e.why} -> stop, keep the video so far'); st['stopped'] = 'update required'
     except StopRequested:
         log('STOP requested'); st['stopped'] = True
     except BaseException as e:
@@ -490,6 +495,7 @@ def record(app_id, slot_id, minutes, name=None, interval=None):
                                  creationflags=_NOWIN | getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0))
                 log('export to recognition pipeline started in background')
         except Exception as e: log('could not start export', repr(e))
+    if st.get('stopped') == 'update required' and not ok: return d.RC_UPDATE   # batch runs the update flow, then retries this slot
     return 0 if ok else 2
 
 def removable(row):

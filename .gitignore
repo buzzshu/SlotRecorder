@@ -30,3 +30,7 @@ __pycache__/
 # the repo so it stays the machine-local bootstrap, not a tracked file.
 setup_git.bat
 .update_token
+
+# intranet APK hub: the server's data + upload password stay on the server, never in the (public) repo
+apk_hub/data/
+apk_hub/upload_token.txt

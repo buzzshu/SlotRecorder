@@ -228,3 +228,56 @@ class Profiles(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
+
+
+class AppUpdate(unittest.TestCase):
+    """forced-update detection + the safe apk_cache swap (2026-12 'UPDATE TO PLAY' incident)"""
+    def _texts(self, *texts):
+        from core import ocr
+        res = [([[0, 0], [10, 0], [10, 10], [0, 10]], t, 0.9) for t in texts]
+        orig = ocr._read_safe; ocr._read_safe = lambda im: res
+        try: return ocr.update_text(np.zeros((8, 8, 3), np.uint8))
+        finally: ocr._read_safe = orig
+
+    def test_update_screens_detected(self):
+        for t in ('UPDATE TO PLAY', 'Please update now to play!', 'UPDATE TOPLAY', 'NEWVERSION AVAILABLE', 'Update Required',
+                  '目前版本過舊，請更新後再游玩', '请更新至最新版本', '版本過低，請先更新APP'):
+            self.assertIsNotNone(self._texts('OK', t), t)
+
+    def test_optional_update_is_not_forced(self):          # has a 'later' button -> dismissed normally, the game goes on
+        self.assertIsNone(self._texts('A NEW VERSION IS AVAILABLE', 'UPDATE NOW', 'LATER'))
+        self.assertIsNone(self._texts('發現新版本，請更新至最新版本', '稍後再說'))
+
+    def test_ordinary_popups_not_update(self):
+        for t in ('COLLECT', 'UPGRADE', 'LEVEL UP!', 'NEW GAME', 'Daily Bonus', 'Updated daily', 'TAP TO CONTINUE', '更新內容', '新遊戲上線',
+                  'MEGA WIN', 'Version 10.16.0', 'NO THANKS',
+                  '發現新版本資源，需要更新', '資源需要更新，是否下載', 'PLEASE UPDATE YOUR PROFILE', '請更新個人資料'):
+            self.assertIsNone(self._texts(t), t)
+
+    def test_profile_keywords(self):
+        from core import ocr
+        ocr.set_update_words(['must upgrade']);
+        try: self.assertIsNotNone(self._texts('You MUST UPGRADE first'))
+        finally: ocr.set_update_words([])
+
+    def test_update_required_passes_stop_handlers(self):
+        from core import device as d
+        self.assertTrue(issubclass(d.UpdateRequired, d.StopRequested))   # every 'except StopRequested: raise' lets it through
+        self.assertEqual(d.RC_UPDATE, 3)
+
+    def test_swap_restores_old_cache_when_move_fails(self):
+        from core import device as d
+        root = tempfile.mkdtemp(); old_cache, d.APK_CACHE = d.APK_CACHE, root
+        try:
+            dst = os.path.join(root, 'x.y'); os.makedirs(dst)
+            open(os.path.join(dst, 'a.apk'), 'w').write('v1'); open(os.path.join(dst, 'version.txt'), 'w').write('1')
+            tmp = os.path.join(root, 'new'); os.makedirs(tmp)
+            open(os.path.join(tmp, 'a.apk'), 'w').write('v2'); open(os.path.join(tmp, 'version.txt'), 'w').write('2')
+            real = os.replace; d.time.sleep, sleep = (lambda s: None), d.time.sleep
+            d.os.replace = lambda a, b: (_ for _ in ()).throw(PermissionError('locked')) if a == tmp else real(a, b)
+            try: ok = d.swap_into_cache('x.y', tmp, 2)
+            finally: d.os.replace = real; d.time.sleep = sleep
+            self.assertFalse(ok)
+            self.assertEqual(open(os.path.join(dst, 'a.apk')).read(), 'v1')                # old cache intact
+            self.assertEqual(sorted(os.listdir(root)), ['new', 'x.y'])                     # no .old leftover
+        finally: d.APK_CACHE = old_cache

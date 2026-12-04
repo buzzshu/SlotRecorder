@@ -2,7 +2,7 @@
 
 usage:  python -m core.pack   ->  ..\\SlotRecorder_<date>.zip (next to the SlotRecorder folder)
 """
-import os, time, zipfile
+import os, re, time, zipfile
 from .config import ROOT
 
 # apk_cache IS bundled (so a fresh PC can install the apps with no source emulator) -- except Play-protected apps,
@@ -57,7 +57,7 @@ def _bundle_apks():
     if not os.path.isdir(APK_CACHE): return out
     for pkg in sorted(os.listdir(APK_CACHE)):
         d = os.path.join(APK_CACHE, pkg)
-        if not os.path.isdir(d) or '.tmp' in pkg or '.old' in pkg: continue    # half-done cache_apk leftovers
+        if not os.path.isdir(d) or re.search(r'\.(tmp|old|hub)\d+$', pkg): continue    # half-done cache_apk / hub pull leftovers
         out[pkg] = _play_protected(d)
         print(('skip (Play-protected, must install from Play Store): ' if out[pkg] else 'bundle apk_cache: ') + pkg)
     return out
@@ -68,17 +68,24 @@ def pack(dest=None):
     top = os.path.basename(ROOT)
     refresh_cache_before_pack()                                 # make sure apk_cache holds the latest before zipping
     protected = _bundle_apks()
+    try:                                                        # master PC (has apk_hub_token): share newer installers on the intranet too
+        from . import hub
+        if hub.token():
+            for pkg, prot in protected.items():
+                if not prot: hub.push(pkg, print)
+    except Exception as e: print(f'（上傳內網略過：{e!r}）')
     n = 0
     with zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED) as z:
         for dp, dns, fns in os.walk(ROOT):
             rel = os.path.relpath(dp, ROOT)
-            dns[:] = [x for x in dns if not (rel == '.' and x in SKIP_DIRS) and x != '__pycache__' and x != 'catalog']   # catalog = lobby screenshots of the last scan
+            dns[:] = [x for x in dns if not (rel == '.' and x in SKIP_DIRS) and x != '__pycache__' and x != 'catalog'
+                      and not (rel == 'apk_hub' and x == 'data')]      # a hub run from here: its apks never go into the zip   # catalog = lobby screenshots of the last scan
             if rel == 'apk_cache' or rel.startswith('apk_cache' + os.sep):   # only bundle sideloadable packages
                 pkg = rel.split(os.sep)[1] if os.sep in rel else None
                 if pkg and (protected.get(pkg) or pkg not in protected): continue   # protected, or a .tmp/.old leftover
             for f in fns:
                 if rel == '.' and (f in SKIP_FILES or f.startswith('STOP_') or f.endswith('.zip')): continue
-                if f.endswith(('.pyc', '.bak')): continue
+                if f.endswith(('.pyc', '.bak')) or f == 'upload_token.txt': continue     # the hub's upload password never travels
                 z.write(os.path.join(dp, f), os.path.join(top, rel, f) if rel != '.' else os.path.join(top, f)); n += 1
     print(f'{n} files -> {dest} ({os.path.getsize(dest) / 1e6:.1f} MB)')
     return dest

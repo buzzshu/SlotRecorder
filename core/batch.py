@@ -38,6 +38,8 @@ def main():
     res = {'reason': 'error'}                                # why the job ended -> GUI auto-resume only after a crash / reboot
     try:
         rc = run(a.app, [s for s in a.slots.split(',') if s], a.job, LOG_DIR, a.minutes, max(1, a.split), a.group, res, a.precise)
+    except d.UpdateRequired:
+        res['reason'] = 'update_required'; rc = d.RC_UPDATE
     except d.StopRequested:
         res['reason'] = 'stopped'; rc = 2
     finally:
@@ -151,13 +153,33 @@ def run(app_id, slot_ids, job, log_dir, minutes=None, split=1, group='', res=Non
     res = res if res is not None else {}
     sw = os.path.join(log_dir, f'job_{job}.emu'); os.environ['SLOTREC_SWITCH_FILE'] = sw   # record writes a new emulator index here
     def save(): json.dump(st, open(jp, 'w', encoding='utf-8'), indent=1, ensure_ascii=False)
+    def switch_emulator():
+        if os.path.exists(sw):                                 # out of coins -> recorder moved to a brand-new emulator
+            new = open(sw).read().strip(); os.remove(sw)
+            if new.isdigit():
+                os.environ['SLOTREC_LD_INDEX'] = new; d.use(int(new)); st['emulator'] = int(new); log(f'next slots use emulator {new}')
     from .version import VERSION
     save(); log(f'JOB {job}: {len(slot_ids)} slot(s) on emulator {d.IDX} ({d.SER})  SlotRecorder v{VERSION}'
                 + (f'  [group {group}: 1 of {split} emulators, each records the full length (more samples)]' if group else ''))
+    from . import appupdate, hub
+    def update_failed():
+        f = appupdate.flag(app.p['package']) or {}
+        log(f'UPDATE REQUIRED {app.p["name"]}: 需要更新，自動更新失敗 -> 這款暫停，不再重試。{f.get("advice", "")}')
+        res['reason'] = 'update_required'; return d.RC_UPDATE
     try:
         if not d.ensure_running(timeout=360): log('emulator not available -> job stops'); res['reason'] = 'failed'; return 2
         refresh_cache(app, log)                                # pull in a newer version (Play-updated master emulator) before install/upgrade
-        if not ensure_app(app, log): log('app could not be installed -> job stops'); res['reason'] = 'failed'; return 2
+        hub.sync(app.p['package'], log)                        # intranet hub newer -> cache; cache newer (master PC) -> hub
+        try:
+            if not ensure_app(app, log): log('app could not be installed -> job stops'); res['reason'] = 'failed'; return 2
+        except d.UpdateRequired as e:                          # forced-update screen on the first start of a fresh install
+            ok, _ = appupdate.run_update(app, log, why=e.why)
+            if not ok: return update_failed()
+        if appupdate.blocked(app, log):                        # an earlier job: 'needs update, none available' and nothing new since
+            ok, _ = appupdate.run_update(app, log, why='之前的錄影已判定需要更新')   # (after ensure_app: the app is installed, so
+            if not ok: return update_failed()                  #  'before' is a real version) cheap re-check of every source, then stop
+    except d.UpdateRequired:
+        return update_failed()
     except d.StopRequested:
         log('STOP requested during setup'); res['reason'] = 'stopped'; return 2
     for i, sid in enumerate(slot_ids, 1):
@@ -180,13 +202,25 @@ def run(app_id, slot_ids, job, log_dir, minutes=None, split=1, group='', res=Non
                     st['status'][sid] = {'result': 'done', 'note': 'already precise', 'end': time.strftime('%F %T')}; save(); continue
             except Exception as e: log('precision pre-check failed', repr(e))
         st['status'][sid] = {'result': 'running', 'start': time.strftime('%F %T')}; save()
-        rc = subprocess.call([sys.executable, '-u', '-m', 'core.record', '--app', app_id, '--slot', sid,
-                              '--minutes', str(mins), '--name', r.get('name') or sid], cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        updated = False
+        for attempt in range(2):                               # rc 3 = forced update: update once, then retry the slot once
+            rc = subprocess.call([sys.executable, '-u', '-m', 'core.record', '--app', app_id, '--slot', sid,
+                                  '--minutes', str(mins), '--name', r.get('name') or sid], cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            switch_emulator()                                  # out of coins -> the recorder may have moved to a new emulator
+            if rc != d.RC_UPDATE or attempt == 1: break
+            try: updated, _ = appupdate.run_update(app, log, why='錄影中出現更新提示')
+            except d.StopRequested:                            # STOP pressed during the update: a stop, not 'needs update'
+                log('STOP requested during the update'); st['status'][sid].update(result='failed rc=2', end=time.strftime('%F %T'))
+                save(); res['reason'] = 'stopped'; return 2
+            if not updated: break
+            log(f'app updated -> retry {sid}')
+        if rc == d.RC_UPDATE:
+            if updated:                                        # updated, yet the game still asks -> record that too
+                appupdate.set_flag(app, d.app_version(app.p['package']) or 0, '更新後遊戲仍要求更新', ['已更新一次，遊戲仍顯示更新提示'],
+                                   '遊戲需要的版本比所有來源都新：等 Play 商店上架後在主更新台更新，或手動安裝最新版。')
+            st['status'][sid].update(result='update required', end=time.strftime('%F %T')); save()
+            return update_failed()
         st['status'][sid].update(result='done' if rc == 0 else f'failed rc={rc}', end=time.strftime('%F %T'))
-        if os.path.exists(sw):                                 # out of coins -> recorder moved to a brand-new emulator
-            new = open(sw).read().strip(); os.remove(sw)
-            if new.isdigit():
-                os.environ['SLOTREC_LD_INDEX'] = new; d.use(int(new)); st['emulator'] = int(new); log(f'next slots use emulator {new}')
         save()
     out = {k: v['result'] for k, v in st['status'].items()}
     log('JOB FINISHED', out)

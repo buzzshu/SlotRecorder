@@ -45,7 +45,7 @@ class App:
         self.t.clear()
         lib = sorted(f[:-4] for f in os.listdir(X_LIB) if f.lower().endswith('.png')) if os.path.isdir(X_LIB) else []
         self.x_names = list(dict.fromkeys(list(self.p.get('x_templates', [])) + lib))
-        from . import ocr; ocr.set_extra(self.p.get('ocr_safe_extra', []))
+        from . import ocr; ocr.set_extra(self.p.get('ocr_safe_extra', [])); ocr.set_update_words(self.p.get('update_keywords', []))
         if not first: log('profile / templates reloaded')
         return True
 
@@ -173,11 +173,41 @@ class App:
         d.adb('shell', 'am', 'start', '-n', f"{self.p['package']}/{self.p['activity']}")
         time.sleep(wait or self.p.get('launch_wait', 45))
 
+    def check_update_prompt(self, im):
+        """a forced-update screen ('UPDATE TO PLAY ... [OK]') -> raise UpdateRequired. Its OK only opens the Play Store,
+        which cannot update this emulator, so tapping / BACK / restart just loops for 15 minutes. Call it on screens that
+        are neither the lobby nor a slot (it costs one OCR read, shared with the button search on the same frame)."""
+        from . import ocr
+        t = ocr.update_text(self.ocr_view(im))
+        if t:
+            imwrite(os.path.join(self.shots, f'update_{time.strftime("%m%d_%H%M%S")}.png'), im)
+            log(f'UPDATE REQUIRED: the screen says "{t}" -> no OK / BACK / restart; run the update flow')
+            raise d.UpdateRequired(f'畫面出現更新提示「{t}」')
+
+    def ocr_view(self, im):
+        """the screenshot with the profile's ocr_ignore boxes blanked (exactly what safe_button reads -> shared OCR)"""
+        boxes = self.ocr_ignore(im)
+        if not boxes: return im
+        im = im.copy()
+        for x0, y0, x1, y1 in boxes: im[max(0, y0):y1, max(0, x0):x1] = 0
+        return im
+
     def guard_focus(self):
-        """ad / store / other app in front -> BACK once, still foreign -> restart. returns True if it acted."""
+        """ad / store / other app in front -> BACK once, still foreign -> restart. returns True if it acted.
+        The Play Store in front offering 'Update' = the game sent us to update it -> UpdateRequired."""
         f = d.focus()
         if f == '' or f.endswith(self.p['activity']): return False
         log('foreign focus:', f)
+        if 'com.android.vending' in f and d.store_update_page():
+            # an ad can open some OTHER installed app's 'Update' page too -> only a repeat within 3 minutes counts:
+            # a forced update keeps sending us back to the store, an ad does not (the OCR check usually fires first anyway)
+            now = time.time(); bounces = [t for t in getattr(self, '_store_bounces', []) if now - t < 180] + [now]
+            self._store_bounces = bounces
+            if len(bounces) >= 2:
+                log('UPDATE REQUIRED: the app keeps opening a Play Store page that offers an update (forced update)')
+                d.adb('shell', 'input', 'keyevent', '3')             # leave the store (HOME); the update flow takes over
+                raise d.UpdateRequired('app 一直跳到 Play 商店的「更新」頁（強制更新）')
+            log('Play Store page offering an update in front -> BACK (counts as forced update if it happens again)')
         # known system dialogs: always the refusing button (found by view id -> any system language)
         for pkg_part, btn in (('permissioncontroller', 'permission_deny_button'),      # 「要允許傳送通知嗎？」-> 不允許
                               ('com.google.android.gms', 'signin_cancel_button')):     # Play Games 建立個人資料 -> 取消
@@ -206,6 +236,7 @@ class App:
         if self.p.get('lobby_tab_xy'): d.tap(*self.p['lobby_tab_xy']); time.sleep(2)
 
     def dismiss_once(self, im, allow_back=True, exclude=()):
+        self.check_update_prompt(im)                       # forced update: never tap its OK / X (raises UpdateRequired)
         for name, thr in self.p.get('dismiss_templates', []):
             s, c = self.t.find(im, name, thr)
             if c: d.tap(*c); return f'tap {name}'
@@ -361,7 +392,7 @@ class App:
             c = self.find_slot(slot_id)
             if not c: log('slot not found'); return False
             d.tap(*c)
-        t0 = time.time(); lobby_since = None; spin_taps = 0; best_ig = 0.0
+        t0 = time.time(); lobby_since = None; spin_taps = 0; best_ig = 0.0; n_chk = 0
         while time.time() - t0 < timeout:
             check_stop()
             time.sleep(3); self.guard_focus(); im = d.grab()
@@ -371,6 +402,8 @@ class App:
                 log('in game'); return True
             err = self.handle_error_dialog(im)
             if err: log('entering:', err); continue
+            n_chk += 1
+            if n_chk % 3 == 0 and not self.is_lobby(im): self.check_update_prompt(im)   # forced-update dialog while loading (OCR ~every 9 s)
             if self.spin_visible(im) and spin_taps < 5:
                 d.tap(*self.lay(im)['spin_xy']); spin_taps += 1; log('tap lit SPIN (tutorial)'); continue
             if self.p.get('play_btn'):

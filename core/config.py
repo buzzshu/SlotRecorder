@@ -42,6 +42,10 @@ ADVANCED = {
     'precise_max_minutes': (240,   '「夠準就停」每款最多錄幾分鐘'),
     'precise_default':     (False, '預設啟用「夠準就停」'),
     'keep_video_days':     (7,     '清理舊影片：已分析且超過這麼多天的 mp4 可刪'),
+    # --- app updates (core/appupdate.py, core/hub.py) ---
+    'apk_hub_url':         ('http://192.168.138.140:8790', '內網安裝檔站網址（apk_hub/serve_apk.py）；空字串 = 不用內網來源'),
+    'apk_hub_token':       ('',    '內網安裝檔站的上傳密碼：只在主更新台（登入 Google Play、會自動更新的那台）填，有填才會上傳新版'),
+    'play_update':         (True,  '需要更新時，用已登入 Google 的模擬器開 Play 商店按「更新」'),
 }
 
 def adv(key):

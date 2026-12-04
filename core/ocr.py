@@ -21,6 +21,31 @@ DANGER = re.compile(r'\$\s?\d{1,4}(?:[.,]\d\d)?\b(?![.,]?\d|[KMBT])|\$\s*$|USD|B
                     r'LOG ?OUT|SIGN ?OUT|DELETE|\d+[.,]\d\d\b|\bS\d|'
                     r'購買|儲值|付款|首儲|NT\$|TWD|\d\s*元|升級VIP|升級金卡|特惠|限購|加值|充值|綁定|登出|刪除|退出遊|離開遊|要離開|'
                     r'離開|退出|結束遊戲|支付|付費|商城|禮包|月卡|首充|台幣|註銷|NT\s*[S$5]?\s*\d')
+# forced-update screens ("UPDATE TO PLAY / Please update now to play! [OK]"): tapping OK only opens the Play Store,
+# which cannot update a sideloaded / signed-out emulator -> recognise it and run the update flow instead (app.py).
+# Only phrases that mean "this version can no longer play"; profile 'update_keywords' adds per-game ones.
+UPDATE = re.compile(r'UPDATE\s*TO\s*PLAY|UPDATE\s*NOW|PLEASE\s*UPDATE(?!\s*(?:YOUR|THE)?\s*(?:PROFILE|INFO|EMAIL|NAME|DETAIL|PAYMENT|ADDRESS))|'
+                    r'UPDATE\s*REQUIRED|REQUIRED\s*UPDATE|NEW\s*VERSION\s*(?:IS\s*)?AVAILABLE|'
+                    r'VERSION\s*(?:IS\s*)?(?:OUT\s*OF\s*DATE|OUTDATED|NO\s*LONGER\s*SUPPORTED)|'
+                    r'請(?:先)?更新(?:至|到|為)?(?:最新|新版|版本|APP|遊戲|後)|版本過舊|版本過低|強制更新|更新(?:至最新版本)?後(?:才能|再)')
+# an update screen that also offers 'later' is OPTIONAL: dismiss it normally (tap LATER), it does not stop the game
+UPDATE_OPTIONAL = {'LATER', 'MAYBE LATER', 'NOT NOW', 'NO THANKS', 'SKIP', '稍後再說', '下次再說', '以後再說', '取消', '跳過'}
+_UPDATE_EXTRA = []
+def set_update_words(words):
+    """extra forced-update phrases from an app profile (update_keywords); matched case-insensitively as plain text"""
+    global _UPDATE_EXTRA
+    _UPDATE_EXTRA = [w.upper() for w in words if w]
+
+def update_text(im):
+    """-> the text that says 'this version must be updated' on this screen, or None (uses the cached OCR read)"""
+    import unicodedata
+    res = [(t, p) for _, t, p in _read_safe(im) if p > 0.4]
+    hit = None
+    for t, _ in res:
+        u = unicodedata.normalize('NFKC', t).upper().translate(_TRAD)
+        if UPDATE.search(u) or any(w in u for w in _UPDATE_EXTRA): hit = t; break
+    if hit and any(_label(t) in UPDATE_OPTIONAL for t, _ in res): return None     # optional update: has a 'later' button
+    return hit
 CONFIRM = {'確定', '確認'}
 NEGATIVE = {'否', '取消', '關閉', '稍後再說', '下次再說', '以後再說'}   # a Chinese dialog offering both -> always the negative one
 _BASE = list(SAFE)
@@ -50,10 +75,15 @@ def _read(im):
         return [(b, t, float(p)) for b, t, p in (res or [])]
     return [(b, t, float(p)) for b, t, p in eng.readtext(im)]
 
+_last = (None, None)                     # (key of the last image read, its result): the update check + button search share one read
 def _read_safe(im):
-    global _broken
+    global _broken, _last
     if _broken: return []
-    try: return _read(im)
+    try:
+        import hashlib
+        key = (im.shape, hashlib.md5(im.tobytes()).digest())
+        if _last[0] == key: return _last[1]
+        res = _read(im); _last = (key, res); return res
     except Exception as e:
         _broken = True
         try: print('OCR unavailable:', repr(e), flush=True)
