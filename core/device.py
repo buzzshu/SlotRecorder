@@ -194,10 +194,33 @@ def cache_apk(pkg, src_serial, say=log, force=False):
         try: open(os.path.join(tmp, 'version.txt'), 'w').write(str(v))   # travels inside the atomic move
         except OSError: pass
     if ok:
+        # never delete the old cache before the new one is in place: rmtree can empty the dir and then fail on a
+        # Windows-locked folder, and a failed os.replace would then lose BOTH copies (happened 2026-12-04, CA$H Rally).
+        old = f'{dst}.old{os.getpid()}'
         try:
-            if os.path.isdir(dst): shutil.rmtree(dst)               # force refresh: os.replace can't overwrite an existing dir
-            os.replace(tmp, dst)
-        except OSError: ok = apk_cached(pkg)                         # another job finished first -> use theirs
+            if os.path.isdir(dst): os.replace(dst, old)             # fails (old cache intact) if the folder is in use
+            for k in range(5):
+                try: os.replace(tmp, dst); break
+                except OSError:
+                    if k == 4: raise
+                    time.sleep(3)                                     # antivirus may still hold a freshly pulled apk
+            shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            if os.path.isdir(old) and not os.path.isdir(dst):
+                try: os.replace(old, dst)                            # put the old cache back
+                except OSError: pass
+            elif os.path.isdir(dst) and not os.path.isdir(old):     # the folder itself is locked (file watcher / indexer):
+                try:                                                 # swap the files inside it instead
+                    vt = os.path.join(dst, 'version.txt')
+                    if os.path.exists(vt): os.remove(vt)             # mid-swap the cache must not claim any version
+                    new = set(os.listdir(tmp))
+                    for f in os.listdir(dst):
+                        if f.endswith('.apk') and f not in new: os.remove(os.path.join(dst, f))
+                    for f in sorted(new - {'version.txt'}): os.replace(os.path.join(tmp, f), os.path.join(dst, f))
+                    if 'version.txt' in new: os.replace(os.path.join(tmp, 'version.txt'), vt)   # last = swap complete
+                    say(f'cache_apk {pkg}: folder locked -> swapped files in place')
+                except OSError as e: say(f'cache_apk {pkg}: in-place swap failed {e!r}')
+            ok = apk_cached(pkg) and (cached_version(pkg) or 0) >= (v or 0)   # another job finished first -> use theirs
     shutil.rmtree(tmp, ignore_errors=True)
     say(f'cache_apk {pkg}: {len(paths)} apk(s)' + (f' v{v}' if v else '') + (' ok' if ok else ' FAILED')); return ok
 

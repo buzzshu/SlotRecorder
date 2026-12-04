@@ -57,7 +57,7 @@ def _bundle_apks():
     if not os.path.isdir(APK_CACHE): return out
     for pkg in sorted(os.listdir(APK_CACHE)):
         d = os.path.join(APK_CACHE, pkg)
-        if not os.path.isdir(d): continue
+        if not os.path.isdir(d) or '.tmp' in pkg or '.old' in pkg: continue    # half-done cache_apk leftovers
         out[pkg] = _play_protected(d)
         print(('skip (Play-protected, must install from Play Store): ' if out[pkg] else 'bundle apk_cache: ') + pkg)
     return out
@@ -75,7 +75,7 @@ def pack(dest=None):
             dns[:] = [x for x in dns if not (rel == '.' and x in SKIP_DIRS) and x != '__pycache__' and x != 'catalog']   # catalog = lobby screenshots of the last scan
             if rel == 'apk_cache' or rel.startswith('apk_cache' + os.sep):   # only bundle sideloadable packages
                 pkg = rel.split(os.sep)[1] if os.sep in rel else None
-                if pkg and protected.get(pkg): continue
+                if pkg and (protected.get(pkg) or pkg not in protected): continue   # protected, or a .tmp/.old leftover
             for f in fns:
                 if rel == '.' and (f in SKIP_FILES or f.startswith('STOP_') or f.endswith('.zip')): continue
                 if f.endswith(('.pyc', '.bak')): continue
