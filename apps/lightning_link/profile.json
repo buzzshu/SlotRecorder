@@ -90,6 +90,7 @@
     "threshold": 0.6
   },
   "reset": "pm_clear",
+  "ocr_safe_extra": ["CONTINUE AS GUEST"],
   "notes": "Lobby is landscape 1280x720, slots are portrait 720x1280. Min bet 10,000. New guest account (pm clear) = 10M coins.",
   "meters": {
     "balance": [

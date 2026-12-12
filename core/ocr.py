@@ -127,6 +127,19 @@ def _pick(res, exclude=(), ignore=()):
     _, c, label = min(cands)
     return c, label, bool(danger)
 
+SIGNIN = re.compile(r'SIGN\s*IN|LOG\s*IN|FACEBOOK|GOOGLE|GUEST|登入')
+def blind_tap_unsafe(im):
+    """-> why blind (grid) taps are NOT safe on this screen: a price / BUY / sign-in text, or OCR unavailable; None = safe.
+    2026-12-12: a stuck-screen sweep tapped a quest offer's "$160.00 BUY NOW" -> Google Play payment sheet opened."""
+    import unicodedata
+    res = _read_safe(im)
+    if _broken: return 'OCR unavailable'
+    for _, t, p in res:
+        if p <= 0.4: continue
+        u = unicodedata.normalize('NFKC', t).upper().translate(_TRAD)
+        if DANGER.search(u) or SIGNIN.search(u): return t
+    return None
+
 LAST_DANGER = False
 def safe_button(im, exclude=(), ignore=()):
     """-> ((x, y), label) of the best safe button, or (None, None).

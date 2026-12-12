@@ -3,6 +3,11 @@
 版號規則：`主版.次版.修正`。新功能 → 次版 +1；只修 bug → 修正 +1。
 版號寫在 `core/version.py`，GUI 標題列、log、打包檔名都會顯示。
 
+## 1.26.1 — 2026-12-12
+- **修：卡住畫面的「連點格子」可能誤觸付費按鈕**（實例：Lightning Link 開起來停在登入頁，BACK 無效 → 連點 30 格照**舊截圖**盲點，畫面已換成任務彈窗 → 點到「$160.00 BUY NOW」→ 跳出 Google Play 付款視窗，未成交、已關閉）。`App.to_lobby()` 連點改成每一排之前：前景必須是遊戲本身，並重新截圖用新的 `ocr.blind_tap_unsafe()` 檢查；畫面有價格 / BUY 等付費字樣（沿用 `DANGER`）、Sign in / Facebook / Google / Guest / 登入，或 OCR 不能用 → 放棄這次連點。實測重錄時有正確擋下。
+- Lightning Link 設定檔加 `ocr_safe_extra: ["CONTINUE AS GUEST"]`：登入頁會自動點「Continue as Guest」，不再卡住按 BACK。
+- 已知限制（獨立審查列出，待處理）：錄影中的連點（`record.py` skip_tap、off-game 慶祝連點）還沒有同樣的畫面檢查；一排 5 點之間不重新檢查；轉 90 度的彈窗沒讀；付費字樣誤判（「S23NOV」日期、「TO UNLOCK」、jackpot 數字）會讓正常的選鑽石獎局不連點（只會慢、不危險）。
+
 ## 1.26.0 — 2026-12-04
 **遊戲 app 強制更新：自動偵測 + 自己找新版 + 失敗就暫停**（需求：2026-12-03 另一台電腦 LL「UPDATE TO PLAY」空轉 14 小時、一局沒錄到）
 - **認出「需要更新」**：OCR 讀到更新字樣（`ocr.update_text`：UPDATE TO PLAY / update now / 請更新 / 版本過舊…，profile 可加 `update_keywords`），或前景是 Play 商店且頁面有「更新」鈕（`app.guard_focus`）→ 丟 `UpdateRequired`（StopRequested 子類，所有導航迴圈都會放行），**不再點 OK / BACK / 重開 app**。檢查放在 `dismiss_once`、錄影中離開遊戲的處理、進關等待；和找按鈕共用同一次 OCR。實測真實畫面：app 開起來畫面一出現就認出。267 張真實彈窗截圖 0 誤判。

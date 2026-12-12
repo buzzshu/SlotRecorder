@@ -301,9 +301,15 @@ class App:
             log('popup:', act); time.sleep(3)
             if key == 'BACK' and same_act >= 4 and sweep_bursts < 3:   # BACK isn't clearing it -> a pick / jackpot bonus (點鑽石湊三個) needs TAPS, not BACK: sweep every cell
                 log(f'stuck non-lobby screen -> sweep all cells (pick/jackpot bonus?) burst {sweep_bursts + 1}/3')
+                from . import ocr
                 for yy in (0.30, 0.45, 0.58, 0.67, 0.75, 0.83):       # 下三排 = jackpot pick 盤面(y 停在 0.83,押注列 0.88+ 之上)
+                    # blind taps only on a FRESH screen of the game itself with no price / BUY / sign-in text
+                    # (2026-12-12: sweeping by a stale frame tapped a "$160.00 BUY NOW" offer -> Play payment sheet)
+                    if not d.focus().endswith(self.p['activity']): log('sweep aborted: another app in front'); break
+                    cur = d.grab(); why = ocr.blind_tap_unsafe(cur)
+                    if why: log(f'sweep aborted: unsafe screen ("{why}")'); break
                     for xx in (0.18, 0.34, 0.50, 0.66, 0.82):
-                        d.tap(int(im.shape[1] * xx), int(im.shape[0] * yy)); time.sleep(0.4)
+                        d.tap(int(cur.shape[1] * xx), int(cur.shape[0] * yy)); time.sleep(0.4)
                 sweep_bursts += 1; same_act = 0; last_act = last_sig = prev = None; continue   # re-evaluate; if the bonus cleared we reach lobby/game next loop
             if key == 'BACK' and same_act >= 9 and restart_ok and not restarted:   # BACK does nothing here -> start the app fresh (once)
                 log('BACK x10 on an unchanged screen -> restart app'); self.restart(); restarted = True
