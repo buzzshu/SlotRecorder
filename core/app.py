@@ -5,6 +5,7 @@ from . import device as d
 from .config import ROOT, CFG, TOOLS, adv
 from .vision import Templates, signature, changed, imwrite
 from .device import log, check_stop
+from .blind import BlindGate
 
 APPS_DIR = os.path.join(ROOT, 'apps')
 X_LIB = os.path.join(ROOT, 'core', 'x_library')     # close-button shapes shared by all apps
@@ -301,15 +302,14 @@ class App:
             log('popup:', act); time.sleep(3)
             if key == 'BACK' and same_act >= 4 and sweep_bursts < 3:   # BACK isn't clearing it -> a pick / jackpot bonus (點鑽石湊三個) needs TAPS, not BACK: sweep every cell
                 log(f'stuck non-lobby screen -> sweep all cells (pick/jackpot bonus?) burst {sweep_bursts + 1}/3')
-                from . import ocr
-                for yy in (0.30, 0.45, 0.58, 0.67, 0.75, 0.83):       # 下三排 = jackpot pick 盤面(y 停在 0.83,押注列 0.88+ 之上)
-                    # blind taps only on a FRESH screen of the game itself with no price / BUY / sign-in text
-                    # (2026-12-12: sweeping by a stale frame tapped a "$160.00 BUY NOW" offer -> Play payment sheet)
-                    if not d.focus().endswith(self.p['activity']): log('sweep aborted: another app in front'); break
-                    cur = d.grab(); why = ocr.blind_tap_unsafe(cur)
-                    if why: log(f'sweep aborted: unsafe screen ("{why}")'); break
-                    for xx in (0.18, 0.34, 0.50, 0.66, 0.82):
-                        d.tap(int(cur.shape[1] * xx), int(cur.shape[0] * yy)); time.sleep(0.4)
+                # blind taps only while a FRESH judgment says the game itself is in front with no price / BUY / sign-in
+                # text (2026-12-12: sweeping by a stale frame tapped a "$160.00 BUY NOW" offer -> Play payment sheet)
+                gate = BlindGate(self.p['activity'], once=True, focus_every=1)   # unsafe once -> abort this burst; 0.4 s/tap leaves room for a focus check every tap
+                cells = [(xx, yy) for yy in (0.30, 0.45, 0.58, 0.67, 0.75, 0.83)   # 下三排 = jackpot pick 盤面(y 停在 0.83,押注列 0.88+ 之上)
+                         for xx in (0.18, 0.34, 0.50, 0.66, 0.82)]
+                for xx, yy in cells:
+                    if not gate.ready(): log(f'sweep aborted: {gate.why}'); break
+                    d.tap(int(gate.w * xx), int(gate.h * yy)); time.sleep(0.4)
                 sweep_bursts += 1; same_act = 0; last_act = last_sig = prev = None; continue   # re-evaluate; if the bonus cleared we reach lobby/game next loop
             if key == 'BACK' and same_act >= 9 and restart_ok and not restarted:   # BACK does nothing here -> start the app fresh (once)
                 log('BACK x10 on an unchanged screen -> restart app'); self.restart(); restarted = True
@@ -531,6 +531,7 @@ class App:
         lv = self.p.get('leveling')
         if not lv: return False
         t0 = time.time(); checked = set(); level = None; last_read = 0; off_since = None
+        lgate = BlindGate(self.p['activity'])                            # the blind centre tap below
         log(f'leveling: spin in {lv["slot"]} until {slot_id} shows in the lobby')
         if not self.enter_slot(lv['slot']): log('leveling: cannot enter starter slot'); return False
         while time.time() - t0 < lv.get('max_minutes', 40) * 60:
@@ -542,8 +543,8 @@ class App:
                 if act: log('leveling: popup ->', act)
                 elif self.is_lobby(im):
                     if not self.enter_slot(lv['slot']): return False
-                elif time.time() - off_since > 10 and im.shape[0] > im.shape[1]:
-                    d.tap(im.shape[1] // 2, im.shape[0] // 2)
+                elif time.time() - off_since > 10 and im.shape[0] > im.shape[1] and lgate.judge():   # fresh frame: im predates dismiss_once
+                    d.tap(im.shape[1] // 2, im.shape[0] // 2)         # blind centre tap: only on a screen judged safe (no price / BUY / sign-in)
                 time.sleep(3); continue
             off_since = None
             if time.time() - last_read > 20:

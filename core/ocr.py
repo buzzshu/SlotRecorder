@@ -128,16 +128,51 @@ def _pick(res, exclude=(), ignore=()):
     return c, label, bool(danger)
 
 SIGNIN = re.compile(r'SIGN\s*IN|LOG\s*IN|FACEBOOK|GOOGLE|GUEST|登入')
-def blind_tap_unsafe(im):
-    """-> why blind (grid) taps are NOT safe on this screen: a price / BUY / sign-in text, or OCR unavailable; None = safe.
+
+def _blind_pattern():
+    """DANGER tuned for blind (grid) taps, where a false alarm costs a whole pick / feature sweep (2026-12-12 review):
+    - bare UNLOCK dropped: Hold & Spin shows 'N MORE OR ... TO UNLOCK' over the reels. A paid unlock shows a price:
+      'UNLOCK $66.00' (OCR: 'UNLOCK$66.0O') is still caught - by UNLOCK + price, and by the price once blind_tap_unsafe
+      turns a letter O after a digit back into 0.
+    - a price without '$' only as a SHORT number with a decimal POINT ('4.99'): a meter whose last digit OCR dropped
+      ('2,533,928,974,05', TOTAL BET '10,000' read as '10,00') is not one. Extra shapes the original misses or that the
+      narrowing would drop: '$1,299.99', '1,490.00', '€4,99', '4,99 €', '¥150'. Not caught: a bare '4,99' (no currency).
+    - 'S' misread for '$' only in a price shape: 'S4.99' / 'S5' yes, the season date 'S23NOV-7DEC' no."""
+    s = DANGER.pattern
+    extra = (r'\$\s?\d{1,3}(?:,\d{3})+\.\d\d\b(?![.,]?\d)|'                 # '$1,299.99' '$12,345.00' (not '$500,000,000' meters)
+             r'(?<![\d.,])\d{1,3}(?:,\d{3})+\.\d\d\b(?![.,]?\d)|'               # '1,490.00'
+             r'[€£¥￥]\s?\d|\d\s?[€£]|(?<![\d.,])\d{1,4},\d\d\s?[€£]|')                 # '€4,99' '4,99 €' '¥150'
+    for old, new in ((r'UNLOCK(?!\s*AT\s*(?:LEVEL|LVL))|', ''),
+                     (r'\d+[.,]\d\d\b', r'(?<![\d.,])\d{1,4}\.\d\d\b(?![.,]?\d)'),
+                     (r'\bS\d', r'\bS\d{1,4}(?:[.,]\d\d)?\b(?![.,]?\d|[KMBT])|UNLOCK\W*[$S]\s?\d')):
+        if old not in s: raise RuntimeError(f'ocr.DANGER changed: update _blind_pattern ({old!r} not found)')
+        s = s.replace(old, new, 1)
+    return re.compile(extra + s)
+BLIND_DANGER = _blind_pattern()
+
+def blind_tap_unsafe(im, top=0.18):
+    """-> why blind (grid) taps are NOT safe on this screen: a price / BUY / ad / sign-in text, or OCR unavailable;
+    None = safe. Text above `top` (top bar: BUY / SALE / VIP badge, balance, timers) is not read: the grid only taps
+    y >= 0.28. The bottom IS read: offer pages carry 'Purchases subject to ... Purchases optional' there (gem-priced
+    'CLAIM & RESPIN' buttons have no price text of their own). Portrait screens with little readable text are also read
+    rotated 90 deg both ways (a landscape popup shown sideways covers the game and reads as nothing) - rotated text is checked everywhere.
     2026-12-12: a stuck-screen sweep tapped a quest offer's "$160.00 BUY NOW" -> Google Play payment sheet opened."""
-    import unicodedata
-    res = _read_safe(im)
-    if _broken: return 'OCR unavailable'
-    for _, t, p in res:
-        if p <= 0.4: continue
+    import unicodedata, cv2
+    def bad(t):
         u = unicodedata.normalize('NFKC', t).upper().translate(_TRAD)
-        if DANGER.search(u) or SIGNIN.search(u): return t
+        n = re.sub(r'(?<=[\d.,])[OQD]+', lambda m: '0' * len(m[0]), u)   # '$66.0O' / '$160.OO' -> '$66.00' / '$160.00'
+        return BLIND_DANGER.search(u) or BLIND_DANGER.search(n) or SIGNIN.search(u)
+    def cy(b): return sum(q[1] for q in b) / 4
+    H, W = im.shape[:2]
+    res = [(b, t) for b, t, p in _read_safe(im) if p > 0.4]
+    if _broken: return 'OCR unavailable'
+    for b, t in res:
+        if cy(b) >= top * H and bad(t): return t
+    if H > W and len(res) < 4:                     # a game screen always shows several texts (TOTAL BET, jackpots...)
+        for rot in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
+            for _, t, p in _read_safe(cv2.rotate(im, rot)):
+                if p > 0.4 and bad(t): return t
+            if _broken: return 'OCR unavailable'
     return None
 
 LAST_DANGER = False

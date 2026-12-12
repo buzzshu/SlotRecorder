@@ -281,3 +281,74 @@ class AppUpdate(unittest.TestCase):
             self.assertEqual(open(os.path.join(dst, 'a.apk')).read(), 'v1')                # old cache intact
             self.assertEqual(sorted(os.listdir(root)), ['new', 'x.y'])                     # no .old leftover
         finally: d.APK_CACHE = old_cache
+
+
+class BlindTaps(unittest.TestCase):
+    """blind (grid) taps: what counts as an unsafe screen + the gate that re-judges it (2026-12-12 payment-sheet incident)"""
+    def _hit(self, t):
+        from core import ocr
+        u = t.upper(); n = re.sub(r'(?<=[\d.,])[OQD]+', lambda m: '0' * len(m[0]), u)
+        return bool(ocr.BLIND_DANGER.search(u) or ocr.BLIND_DANGER.search(n) or ocr.SIGNIN.search(u))
+
+    def test_prices_buy_ads_signin_are_unsafe(self):
+        for t in ['BUY NOW TO CLAIM', '$4.99', '$4,99', 'S4.99', '4.99', 'UNLOCK$66.0O', 'UNLOCK $4.99', 'Watch a short video',
+                  'Purchases optional', 'SIGN IN TO SAVE YOUR PROGRESS', 'Continue as Guest', 'Sign in with Google', 'NT$150',
+                  '$160.OO', '$4.OO', '$1,299.99', '$12,345.00', '1,490.00', '€4,99', '4,99 €', '¥150', 'US$4.99', '150元']:
+            self.assertTrue(self._hit(t), t)
+
+    def test_meters_dates_unlock_teasers_are_safe(self):
+        for t in ['TO UNLOCK', 'MORE ORTO UNLOCK', 'S23NOV-7DEC', '2,533,928,974,05', '10,00', '11,821,00', '$500,000M',
+                  'TOTAL BET', 'CONTINUE', 'CLAIM', 'SPIN', 'GRAND', '27,508,258',
+                  '$500,000,000', '10,876,700', '3DAYS', 'LEVEL 1O', '750K']:
+            self.assertFalse(self._hit(t), t)
+
+    def test_top_bar_ignored_bottom_read_rotated_fallback(self):
+        from core import ocr
+        box = lambda y: [[0, y], [10, y], [10, y], [0, y]]
+        real = ocr._read_safe
+        try:
+            ocr._read_safe = lambda im: [(box(50), 'BUY', 0.9), (box(600), 'TOTAL BET', 0.9), (box(700), 'SPIN', 0.9),
+                                         (box(800), 'GRAND', 0.9), (box(900), 'MINI', 0.9)]
+            self.assertIsNone(ocr.blind_tap_unsafe(np.zeros((1280, 720, 3), np.uint8)))          # BUY in the top bar: never tapped
+            ocr._read_safe = lambda im: [(box(1220), 'Purchases optional', 0.9)] * 5
+            self.assertTrue(ocr.blind_tap_unsafe(np.zeros((1280, 720, 3), np.uint8)))            # offer-page footer counts
+            calls = []
+            def rd(im):
+                calls.append(im.shape); return [] if im.shape[0] > im.shape[1] else [(box(10), '$4.99', 0.9)]
+            ocr._read_safe = rd
+            self.assertEqual(ocr.blind_tap_unsafe(np.zeros((1280, 720, 3), np.uint8)), '$4.99')  # sideways popup read rotated
+            self.assertEqual(calls[0][:2], (1280, 720))
+        finally: ocr._read_safe = real
+
+    def test_gate_judges_fresh_and_pauses(self):
+        from core import blind as B
+        st = {'focus': 'pkg/Act', 'unsafe': None, 'grabs': 0, 'focus_calls': 0, 't': 100.0}
+        def focus(): st['focus_calls'] += 1; return st['focus']
+        def grab(): st['grabs'] += 1; return np.zeros((1280, 720, 3), np.uint8)
+        real = (B.d.focus, B.d.grab, B.ocr.blind_tap_unsafe, B.time.time)
+        B.d.focus, B.d.grab, B.ocr.blind_tap_unsafe, B.time.time = focus, grab, lambda im: st['unsafe'], lambda: st['t']
+        try:
+            g = B.BlindGate('Act', ttl=1.5, backoff=2.0, focus_every=3, log=lambda *a: None)
+            self.assertTrue(g.ready()); self.assertEqual(st['grabs'], 1); self.assertEqual((g.w, g.h), (720, 1280))
+            self.assertTrue(g.ready()); self.assertEqual(st['grabs'], 1)                      # within ttl: no new grab
+            st['t'] += 1.6; st['unsafe'] = 'BUY'
+            self.assertFalse(g.ready()); self.assertEqual(st['grabs'], 2)                     # ttl over -> re-judged -> unsafe
+            st['unsafe'] = None; st['t'] += 1.0
+            self.assertFalse(g.ready()); self.assertEqual(st['grabs'], 2)                     # backoff: not re-judged yet
+            st['t'] += 1.5
+            self.assertTrue(g.ready())
+            st['focus'] = 'com.android.vending/Billing'
+            self.assertFalse(all(g.ready() for _ in range(3)))                                # focus checked every 3rd tap
+            st['focus'] = ''; st['t'] += 5
+            self.assertFalse(g.ready()); self.assertIn('focus unknown', g.why)                # unknown focus = unsafe
+            st['focus'] = 'pkg/Act'; st['t'] += 5
+            def boom(): raise RuntimeError('screencap failed')
+            B.d.grab = boom
+            self.assertFalse(g.ready()); self.assertIn('judge error', g.why)                  # grab / OCR error = unsafe, no crash
+            B.d.grab = grab; st['t'] += 1.0
+            self.assertFalse(g.ready())                                                       # ...and backed off
+            st['t'] += 1.5; self.assertTrue(g.ready()); self.assertIsNone(g.unsafe_since)
+            g1 = B.BlindGate('Act', once=True, log=lambda *a: None); st['unsafe'] = 'BUY'
+            self.assertFalse(g1.ready()); st['unsafe'] = None; st['t'] += 100
+            self.assertFalse(g1.ready())                                                      # once: never re-judged
+        finally: B.d.focus, B.d.grab, B.ocr.blind_tap_unsafe, B.time.time = real

@@ -33,6 +33,7 @@ from .config import CFG, TOOLS, ROOT, video_dir, prod, base_of, adv, adv_nz
 from . import device as d
 from .device import log, StopRequested
 from .app import App
+from .blind import BlindGate
 from .vision import signature, changed, imwrite
 from .ocr import safe_button
 from . import ocr
@@ -89,6 +90,7 @@ def cut_clean(mp4, spans, min_len=20):
 
 def record(app_id, slot_id, minutes, name=None, interval=None):
     app = App(app_id); p = app.p
+    gate = BlindGate(p['activity'])                            # blind (grid) taps only on a freshly judged safe screen (2026-12-12 payment-sheet incident)
     interval = interval or float(os.environ.get('SLOTREC_SPIN_INTERVAL') or 0) or CFG.get('spin_interval', 0.25)   # continuous tap
     for n in app.required_templates(slot_id):
         assert app.t.has(n), f'missing template {n}.png in apps/{app_id}/tpl or slots'
@@ -384,7 +386,7 @@ def record(app_id, slot_id, minutes, name=None, interval=None):
                             elif dur > 10 and ocr.LAST_DANGER:            # price / BUY page without a NO-THANKS button
                                 if not span.get('danger'): span['danger'] = 1; snap('danger', im)   # keep the page: its close button is what x_templates is missing
                                 d.back(); st['backs'] += 1; back_streak += 1; log('purchase-like page -> BACK (no centre tap)')
-                            elif dur > 4 and (H > W or p.get('centre_tap_landscape')) and not ocr.LAST_DANGER:
+                            elif dur > 4 and (H > W or p.get('centre_tap_landscape')) and not ocr.LAST_DANGER and gate.judge():   # fresh frame: im is seconds old after the X / OCR searches above
                                 feat['on'] = True              # celebration / feature / pick bonus: fast loop below keeps sweeping to skip / resolve it
                                 sx, sy = skip_tap(W, H); centre_taps += 1; span['centre'] = span.get('centre', 0) + 1
                                 log('tap skip-sweep (off, feature/celebration/pick-bonus -> fast tapping)', (sx, sy))
@@ -424,17 +426,22 @@ def record(app_id, slot_id, minutes, name=None, interval=None):
                     except StopRequested: raise
                     except Exception: pass
                     last_live = now2
-                if dims['w'] and bal_ref['t'] and now2 - bal_ref['t'] > FEAT_SKIP_S:   # in game but balance frozen -> feature / long win animation / pick bonus: sweep-tap to skip / resolve it
-                    in_feature = True
-                    try: skip_tap(dims['w'], dims['h']); st['anim_taps'] = st.get('anim_taps', 0) + 1
+                frozen_bal = dims['w'] and bal_ref['t'] and now2 - bal_ref['t'] > FEAT_SKIP_S
+                if frozen_bal:                                        # in game but balance frozen -> feature / long win animation / pick bonus: sweep-tap to skip / resolve it
+                    try:                                              # ...but an ad / offer popup also freezes the balance while in_game() stays true -> gate
+                        if gate.ready(): in_feature = True; skip_tap(dims['w'], dims['h']); st['anim_taps'] = st.get('anim_taps', 0) + 1
                     except StopRequested: raise
-                    except Exception: pass
-                d.tap(*app.lay()['spin_xy']); st['spins'] += 1
+                    except Exception as e: log('blind tap failed', repr(e))
+                # the gate sees an offer / ad / other app over the frozen game -> hold SPIN too (it may sit on a BUY button)
+                # for up to 30 s: by then the frozen-screen handling (X / OCR button / BACK) has dealt with the popup, and a
+                # false alarm cannot stall a feature that needs SPIN
+                hold_spin = frozen_bal and not gate.ok and gate.unsafe_since is not None and now2 - gate.unsafe_since < 30
+                if not hold_spin: d.tap(*app.lay()['spin_xy']); st['spins'] += 1
             elif feat['on'] and dims['w']:                             # win celebration / feature / pick bonus: keep sweeping to skip / resolve it (no per-game design)
-                in_feature = True
-                try: skip_tap(dims['w'], dims['h']); st['feat_taps'] = st.get('feat_taps', 0) + 1
+                try:                                                  # the celebration ending is exactly when offer popups appear -> gate every tap
+                    if gate.ready(): in_feature = True; skip_tap(dims['w'], dims['h']); st['feat_taps'] = st.get('feat_taps', 0) + 1
                 except StopRequested: raise
-                except Exception: pass
+                except Exception as e: log('blind tap failed', repr(e))
             time.sleep(FEAT_TAP_S if in_feature else interval)        # feature / pick: tap ~0.1s apart to finish it fast; base game keeps the normal 0.25s
     except d.UpdateRequired as e:
         log(f'UPDATE REQUIRED during recording: {e.why} -> stop, keep the video so far'); st['stopped'] = 'update required'
